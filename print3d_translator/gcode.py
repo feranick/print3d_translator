@@ -103,6 +103,81 @@ class Parsed:
     warnings: list = field(default_factory=list)
 
 
+def _scan_blocks(P: Parsed, lines: list[str]) -> tuple[int | None, int | None]:
+    """Pass 0: scan header, config, footer, executable markers, and region bounds."""
+    in_header = in_config = False
+    change_layers, customs = [], []
+    for i, raw in enumerate(lines):
+        if not raw.startswith(";"):
+            continue
+        s = raw[1:].strip()
+        if s == "HEADER_BLOCK_START":
+            in_header = True
+        elif s == "HEADER_BLOCK_END":
+            in_header = False
+        elif s == "CONFIG_BLOCK_START":
+            in_config = True
+        elif s == "CONFIG_BLOCK_END":
+            in_config = False
+        elif in_header:
+            _header_line(P.header, s)
+        elif in_config:
+            if " = " in s:
+                k, v = s.split(" = ", 1)
+                P.config.setdefault(k.strip(), v)
+            elif s.endswith(" ="):
+                P.config.setdefault(s[:-2].strip(), "")
+        elif s == "EXECUTABLE_BLOCK_START":
+            P.marks["exec_start"] = i
+        elif s == "EXECUTABLE_BLOCK_END":
+            P.marks["exec_end"] = i
+        elif s == "CHANGE_LAYER":
+            change_layers.append(i)
+        elif s.startswith("FEATURE: Custom"):
+            customs.append(i)
+        elif s.startswith("filament used [") and " = " in s:
+            k, v = s.split(" = ", 1)
+            P.footer[k.strip()] = _num_list(v)
+        elif s.startswith("filament cost = "):
+            P.footer["filament cost"] = _num_list(s.split(" = ", 1)[1])
+    first = change_layers[0] if change_layers else None
+    last = change_layers[-1] if change_layers else None
+    end_block = next((c for c in customs if last is not None and c > last), None)
+    P.marks.update({"first_layer": first, "end_block": end_block})
+    if first is None:
+        P.warnings.append("no '; CHANGE_LAYER' marker: not OrcaSlicer BBL G-code, or nothing was sliced")
+    return first, end_block
+
+
+def _parse_temp_cmd(P: Parsed, cmd: str, code: list[str], i: int, region: int, layer: int,
+                    tool: int | None, conditional: bool, pending_incoming: list[dict]) -> None:
+    if cmd == "M620.10":
+        # Bambu filament change: A0 = outgoing filament, A1 = incoming; P = its print
+        # temperature, T = flush temperature. The incoming tool is the next T<n>.
+        p, _ = _params(code[1:])
+        if "P" in p and "A" in p:
+            rec = {"line": i, "kind": "nozzle_change", "value": p["P"], "flush": p.get("T"),
+                   "tool": tool if p["A"] == 0 else None, "wait": False, "conditional": conditional,
+                   "region": REGIONS[region], "layer": layer + 1, "flags": [f"A{int(p['A'])}"]}
+            P.temps.append(rec)
+            if p["A"] == 1:
+                pending_incoming.append(rec)
+        return
+    p, flags = _params(code[1:])
+    if "S" not in p:
+        return
+    kind = {"M104": "nozzle", "M109": "nozzle", "M140": "bed", "M190": "bed",
+            "M141": "chamber", "M191": "chamber"}[cmd]
+    if kind == "nozzle" and "N" in p:
+        # OrcaSlicer 2.5+ pre-heating / pre-cooling of an idle nozzle ('M104 T<nozzle>
+        # S.. N0'): T is a nozzle, not a filament, and the value is not the printing temperature
+        kind = "nozzle_standby"
+    t = int(p["T"]) if "T" in p else tool
+    P.temps.append({"line": i, "kind": kind, "value": p["S"], "tool": t if kind == "nozzle" else None,
+                    "wait": cmd in ("M109", "M190", "M191"), "conditional": conditional,
+                    "region": REGIONS[region], "layer": layer + 1, "flags": sorted(flags)})
+
+
 def parse(text: str, arc_step_deg: float = 10.0) -> Parsed:
     P = Parsed()
     seg: list[tuple] = []
@@ -119,53 +194,7 @@ def parse(text: str, arc_step_deg: float = 10.0) -> Parsed:
     fidx("")                                            # 0: no feature
     lines = text.splitlines()
     P.lines = len(lines)
-
-    # ---- pass 0: blocks, markers and region bounds
-    in_header = in_config = False
-    change_layers = []
-    customs = []
-    for i, raw in enumerate(lines):
-        if raw.startswith(";"):
-            s = raw[1:].strip()
-            if s == "HEADER_BLOCK_START":
-                in_header = True
-                continue
-            if s == "HEADER_BLOCK_END":
-                in_header = False
-                continue
-            if s == "CONFIG_BLOCK_START":
-                in_config = True
-                continue
-            if s == "CONFIG_BLOCK_END":
-                in_config = False
-                continue
-            if in_header:
-                _header_line(P.header, s)
-            elif in_config:
-                if " = " in s:
-                    k, v = s.split(" = ", 1)
-                    P.config.setdefault(k.strip(), v)
-                elif s.endswith(" ="):
-                    P.config.setdefault(s[:-2].strip(), "")
-            elif s == "EXECUTABLE_BLOCK_START":
-                P.marks["exec_start"] = i
-            elif s == "EXECUTABLE_BLOCK_END":
-                P.marks["exec_end"] = i
-            elif s == "CHANGE_LAYER":
-                change_layers.append(i)
-            elif s.startswith("FEATURE: Custom"):
-                customs.append(i)
-            elif s.startswith("filament used [") and " = " in s:
-                k, v = s.split(" = ", 1)
-                P.footer[k.strip()] = _num_list(v)
-            elif s.startswith("filament cost = "):
-                P.footer["filament cost"] = _num_list(s.split(" = ", 1)[1])
-    first = change_layers[0] if change_layers else None
-    last = change_layers[-1] if change_layers else None
-    end_block = next((c for c in customs if last is not None and c > last), None)
-    P.marks.update({"first_layer": first, "end_block": end_block})
-    if first is None:
-        P.warnings.append("no '; CHANGE_LAYER' marker: not OrcaSlicer BBL G-code, or nothing was sliced")
+    first, end_block = _scan_blocks(P, lines)
 
     # ---- pass 1: the machine state
     x = y = z = None
@@ -244,7 +273,6 @@ def parse(text: str, arc_step_deg: float = 10.0) -> Parsed:
             p, _ = _params(code[1:])
             if conditional:
                 cond_moved = cond_moved or any(k in p for k in "XYZ")
-            nx, ny, nz = x, y, z
             if absolute:
                 nx, ny, nz = p.get("X", x), p.get("Y", y), p.get("Z", z)
             else:
@@ -322,30 +350,8 @@ def parse(text: str, arc_step_deg: float = 10.0) -> Parsed:
                 for rec in pending_incoming:
                     rec["tool"] = n
                 pending_incoming.clear()
-        elif cmd == "M620.10":
-            # Bambu filament change: A0 = outgoing filament, A1 = incoming; P = its print
-            # temperature, T = flush temperature. The incoming tool is the next T<n>.
-            p, _ = _params(code[1:])
-            if "P" in p and "A" in p:
-                rec = {"line": i, "kind": "nozzle_change", "value": p["P"], "flush": p.get("T"),
-                       "tool": tool if p["A"] == 0 else None, "wait": False, "conditional": conditional,
-                       "region": REGIONS[region], "layer": layer + 1, "flags": [f"A{int(p['A'])}"]}
-                P.temps.append(rec)
-                if p["A"] == 1:
-                    pending_incoming.append(rec)
-        elif cmd in ("M104", "M109", "M140", "M190", "M141", "M191"):
-            p, flags = _params(code[1:])
-            if "S" in p:
-                kind = {"M104": "nozzle", "M109": "nozzle", "M140": "bed", "M190": "bed",
-                        "M141": "chamber", "M191": "chamber"}[cmd]
-                if kind == "nozzle" and "N" in p:
-                    # OrcaSlicer 2.5+ pre-heating / pre-cooling of an idle nozzle ('M104 T<nozzle>
-                    # S.. N0'): T is a nozzle, not a filament, and the value is not the printing temperature
-                    kind = "nozzle_standby"
-                t = int(p["T"]) if "T" in p else tool
-                P.temps.append({"line": i, "kind": kind, "value": p["S"], "tool": t if kind == "nozzle" else None,
-                                "wait": cmd in ("M109", "M190", "M191"), "conditional": conditional,
-                                "region": REGIONS[region], "layer": layer + 1, "flags": sorted(flags)})
+        elif cmd in ("M620.10", "M104", "M109", "M140", "M190", "M141", "M191"):
+            _parse_temp_cmd(P, cmd, code, i, region, layer, tool, conditional, pending_incoming)
     P.segments = np.array(seg, dtype=np.float64).reshape(-1, 6)
     P.seg_info = np.array(info, dtype=np.int64).reshape(-1, 5)
     P.travel_bbox = {r: (None if math.isinf(b[0]) else [round(v, 3) for v in b]) for r, b in tb.items()}

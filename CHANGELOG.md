@@ -3,6 +3,11 @@
 All notable changes to `print3d_translator` (`p3dt`) are documented in this file.
 Versions follow `YYYY.MM.DD.N` (date + incremental release number), with the single source of truth in `print3d_translator/__init__.py`.
 
+## 2026.11.28.3
+- **Validator decomposition (`format.py`)**: Split `validate_study()` into focused per-section helpers (`_validate_printer`, `_validate_filaments`, `_validate_objects`, `_validate_run_and_layout`, `_validate_accept`, `_validate_intent_schedule`, `_validate_profiles`).
+- **Checker decomposition (`check.py`)**: Extracted `_bounds()`, `_layers()`, and `_tools()` from `check_gcode()` to mirror existing `_temperatures()`, `_volume()`, `_footprint()`, and `_support()`.
+- **G-code parser decomposition (`gcode.py`)**: Extracted `_scan_blocks()` (Pass 0 header/config/footer/marker scan) and `_parse_temp_cmd()` from `parse()` while keeping the hot move loop inline.
+
 ## 2026.11.28.2
 - **Vendor caching & faster profile flattening (`profiles.py`)**: Added `get_vendor()` cached by `(resolved root, vendor, mtime_ns, ino)` on `<vendor>.json` (used by `api._vendor()` and `runner.prepare()`) and replaced JSON round-trip cloning in `Vendor.flatten()` with `copy.deepcopy`.
 - **Deduplicated archive I/O & observability (`runner.py`)**: Eliminated redundant `gcode3mf.read()` calls and repeated G-code UTF-8 decodes in `_run_once()`, added `seconds.check_phases` (`thumbs`, `finalize`, `parse`, `checks`), and removed a leftover dead `if True:` branch in `_load_parts()`.

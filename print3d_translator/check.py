@@ -160,37 +160,7 @@ def category(feature: str) -> str:
 
 # ---------------------------------------------------------------- the checks
 
-def check_gcode(P: G.Parsed, resolved: dict, objects: list[dict], tower_bbox: list | None = None,
-                color_changes: list[dict] | None = None, flush_reference: list[float] | None = None) -> dict:
-    """objects: [{name (the G-code marker, e.g. 'part_1' or 'assemble_1'), filament (1-based), filaments (all
-    of its parts', optional), tri (placed mesh), volume (mm3, exact when known), settings (its own process
-    settings, optional)}]. color_changes: [{z, filament}]. Returns {checks, gcode (summary), estimate}."""
-    machine, process, fils = resolved["machine"], resolved["process"], resolved["filaments"]
-    cfg = P.config
-
-    def pv(key, default=None):
-        return process.get(key, cfg.get(key, default))
-
-    def mv(key, default=None):
-        return machine.get(key, cfg.get(key, default))
-
-    diam = [_f(f.get("filament_diameter"), 1.75) for f in fils]
-    seg, info = P.segments, P.seg_info
-    printing = info[:, 0] == 1 if len(info) else np.zeros(0, dtype=bool)
-    cats = np.array([category(P.features[f]) for f in info[:, 2]]) if len(info) else np.array([])
-    vol = seg[:, 5] * np.array([G.filament_area(diam[t] if 0 <= t < len(diam) else 1.75) for t in info[:, 1]]) \
-        if len(seg) else np.zeros(0)
-    names = {o["name"]: k for k, o in enumerate(objects)}
-    obj_of_seg = np.array([names.get(P.objects[o], -1) if o >= 0 else -1 for o in info[:, 3]]) if len(info) else np.array([])
-    checks = {}
-
-    # objects_present
-    printed = set(P.objects)
-    want = set(names)
-    checks["objects_present"] = _c(printed == want, "every placed object is printed, and nothing else",
-                                   got=sorted(printed), expected=sorted(want))
-
-    # bounds
+def _bounds(P: G.Parsed, seg: np.ndarray, printing: np.ndarray, mv) -> dict:
     bed = _poly(mv("printable_area"))
     height = _f(mv("printable_height"), 1e9)
     bad_pts, worst = 0, None
@@ -204,24 +174,21 @@ def check_gcode(P: G.Parsed, resolved: dict, objects: list[dict], tower_bbox: li
         zbad = int(((zs <= 0) | (zs > height + TOL_Z)).sum())
     else:
         zbad = 0
-    checks["bounds"] = _c(bad_pts == 0 and zbad == 0,
-                          "every extrusion of the print inside the printable area, 0 < z <= height",
-                          got={"points_outside": bad_pts, "first_outside": worst, "z_outside": zbad},
-                          expected={"area": bed.tolist(), "height": height})
+    out = {"bounds": _c(bad_pts == 0 and zbad == 0,
+                        "every extrusion of the print inside the printable area, 0 < z <= height",
+                        got={"points_outside": bad_pts, "first_outside": worst, "z_outside": zbad},
+                        expected={"area": bed.tolist(), "height": height})}
     tb = P.travel_bbox.get("print")
     if tb:
         lo, hi = bed.min(axis=0), bed.max(axis=0)
         okt = tb[0] >= lo[0] - 1 and tb[1] >= lo[1] - 1 and tb[2] <= hi[0] + 1 and tb[3] <= hi[1] + 1
-        checks["travel"] = _c(okt, "travel moves of the print stay on the bed (1 mm margin)", hard=False,
-                              got=tb, expected=[lo[0], lo[1], hi[0], hi[1]])
+        out["travel"] = _c(okt, "travel moves of the print stay on the bed (1 mm margin)", hard=False,
+                           got=tb, expected=[lo[0], lo[1], hi[0], hi[1]])
+    return out
 
-    # each object's own settings (objects[].settings: OrcaSlicer per-object print_params) over the plate's
-    def opv(k):
-        own = objects[k].get("settings") or {}
-        return lambda key, default=None: own.get(key, pv(key, default))
 
-    # layers: per object (objects may have their own layer heights); support printed at its own layer
-    # heights (independent_support_layer_height, normal supports) adds support-only layers
+def _layers(P: G.Parsed, objects: list[dict], seg: np.ndarray, info: np.ndarray, printing: np.ndarray,
+            obj_of_seg: np.ndarray, cats: np.ndarray, pv, opv) -> tuple[dict, float]:
     h1 = _f(pv("initial_layer_print_height"), 0.2)
     lh = _f(pv("layer_height"), 0.2)
     part = printing & (cats != "support") if len(seg) else np.zeros(0, dtype=bool)
@@ -252,32 +219,33 @@ def check_gcode(P: G.Parsed, resolved: dict, objects: list[dict], tower_bbox: li
                                  "top": top, "part_top": round(H, 4), "layer_height": lh_k,
                                  "steps": sorted({round(float(v), 4) for v in dz})[:6], "passed": ok_k}
     plate_ok = len(zl) == len(P.layers) - len(sup_only) and (P.header.get("layers") in (None, len(P.layers)))
-    checks["layers"] = _c(layers_ok and plate_ok,
-                          "per object: first layer, then its layer_height, its top at its height (+- half a layer; a "
-                          "top thinner than a line above the last layer, which the slicer cannot print, is reported "
-                          "in top_slivers, not failed); the plate's layer markers match",
-                          got={"levels": int(len(zl)), "layer_markers": len(P.layers), "support_only_layers": len(sup_only),
-                               "header": P.header.get("layers"), "first": float(zl[0]) if len(zl) else None,
-                               "top": float(zl[-1]) if len(zl) else None, "by_object": per_layers,
-                               **({"slivers_not_printed": slivers} if slivers else {})},
-                          expected={"first": h1, "layer_height": lh})
+    out = {"layers": _c(layers_ok and plate_ok,
+                        "per object: first layer, then its layer_height, its top at its height (+- half a layer; a "
+                        "top thinner than a line above the last layer, which the slicer cannot print, is reported "
+                        "in top_slivers, not failed); the plate's layer markers match",
+                        got={"levels": int(len(zl)), "layer_markers": len(P.layers), "support_only_layers": len(sup_only),
+                             "header": P.header.get("layers"), "first": float(zl[0]) if len(zl) else None,
+                             "top": float(zl[-1]) if len(zl) else None, "by_object": per_layers,
+                             **({"slivers_not_printed": slivers} if slivers else {})},
+                        expected={"first": h1, "layer_height": lh})}
     if slivers:
-        checks["top_slivers"] = _c(False, "the top of these objects is thinner than a printable layer and is not printed "
-                                          "(trim it, or accept it)", hard=False, got=slivers,
-                                   problems=[f"{n}: top {v['not_printed_mm']} mm not printed (the next layer would be "
-                                             f"{v['next_layer_width_mm']} mm wide, less than a line)" for n, v in slivers.items()])
-
-    # first_layer
+        out["top_slivers"] = _c(False, "the top of these objects is thinner than a printable layer and is not printed "
+                                       "(trim it, or accept it)", hard=False, got=slivers,
+                                problems=[f"{n}: top {v['not_printed_mm']} mm not printed (the next layer would be "
+                                          f"{v['next_layer_width_mm']} mm wide, less than a line)" for n, v in slivers.items()])
     on_first = {}
     if printing.any() and len(zl):
         m0 = printing & (np.abs(seg[:, 4] - zl[0]) <= TOL_Z) & (cats == "object")
         on_first = {objects[k]["name"]: bool((m0 & (obj_of_seg == k)).any()) for k in range(len(objects))}
-    checks["first_layer"] = _c(first_ok and all(on_first.values()) and bool(on_first),
-                               "the first extrusion is at the first layer height, and every object starts on the bed",
-                               got={"z": float(zl[0]) if len(zl) else None, "objects_on_first_layer": on_first},
-                               expected={"z": h1})
+    out["first_layer"] = _c(first_ok and all(on_first.values()) and bool(on_first),
+                            "the first extrusion is at the first layer height, and every object starts on the bed",
+                            got={"z": float(zl[0]) if len(zl) else None, "objects_on_first_layer": on_first},
+                            expected={"z": h1})
+    return out, h1
 
-    # tools: each object with its parts' filaments; from each color change's height up, with that filament
+
+def _tools(objects: list[dict], fils: list[dict], seg: np.ndarray, info: np.ndarray, printing: np.ndarray,
+           obj_of_seg: np.ndarray, cats: np.ndarray, pv, color_changes: list[dict] | None) -> tuple[dict, list[int]]:
     used = sorted({int(t) for t in info[printing, 1]}) if printing.any() else []
     changes = sorted(color_changes or [], key=lambda c: c["z"])
     per_obj, tools_ok, wrong = {}, all(0 <= t < len(fils) for t in used), {}
@@ -300,30 +268,60 @@ def check_gcode(P: G.Parsed, resolved: dict, objects: list[dict], tower_bbox: li
         if bad:
             wrong[o["name"]] = bad
         tools_ok &= not bad and bool(per_obj[o["name"]])
-    checks["tools"] = _c(tools_ok, "each object printed with its parts' filaments (and from each color change's height "
-                                   "up, with that filament); only the study's filaments used",
-                         got={"by_object": per_obj, "filaments_used": [t + 1 for t in used],
-                              **({"segments_with_wrong_filament": wrong} if wrong else {})},
-                         expected={"by_object": {o["name"]: sorted(set(o.get("filaments") or [o["filament"]])) for o in objects},
-                                   **({"color_changes": changes} if changes else {})})
+    chk = _c(tools_ok, "each object printed with its parts' filaments (and from each color change's height "
+                       "up, with that filament); only the study's filaments used",
+             got={"by_object": per_obj, "filaments_used": [t + 1 for t in used],
+                  **({"segments_with_wrong_filament": wrong} if wrong else {})},
+             expected={"by_object": {o["name"]: sorted(set(o.get("filaments") or [o["filament"]])) for o in objects},
+                       **({"color_changes": changes} if changes else {})})
+    return chk, used
 
-    # temperatures
+
+def check_gcode(P: G.Parsed, resolved: dict, objects: list[dict], tower_bbox: list | None = None,
+                color_changes: list[dict] | None = None, flush_reference: list[float] | None = None) -> dict:
+    """objects: [{name (the G-code marker, e.g. 'part_1' or 'assemble_1'), filament (1-based), filaments (all
+    of its parts', optional), tri (placed mesh), volume (mm3, exact when known), settings (its own process
+    settings, optional)}]. color_changes: [{z, filament}]. Returns {checks, gcode (summary), estimate}."""
+    machine, process, fils = resolved["machine"], resolved["process"], resolved["filaments"]
+    cfg = P.config
+
+    def pv(key, default=None):
+        return process.get(key, cfg.get(key, default))
+
+    def mv(key, default=None):
+        return machine.get(key, cfg.get(key, default))
+
+    def opv(k):
+        own = objects[k].get("settings") or {}
+        return lambda key, default=None: own.get(key, pv(key, default))
+
+    diam = [_f(f.get("filament_diameter"), 1.75) for f in fils]
+    seg, info = P.segments, P.seg_info
+    printing = info[:, 0] == 1 if len(info) else np.zeros(0, dtype=bool)
+    cats = np.array([category(P.features[f]) for f in info[:, 2]]) if len(info) else np.array([])
+    vol = seg[:, 5] * np.array([G.filament_area(diam[t] if 0 <= t < len(diam) else 1.75) for t in info[:, 1]]) \
+        if len(seg) else np.zeros(0)
+    names = {o["name"]: k for k, o in enumerate(objects)}
+    obj_of_seg = np.array([names.get(P.objects[o], -1) if o >= 0 else -1 for o in info[:, 3]]) if len(info) else np.array([])
+    checks = {}
+
+    printed, want = set(P.objects), set(names)
+    checks["objects_present"] = _c(printed == want, "every placed object is printed, and nothing else",
+                                   got=sorted(printed), expected=sorted(want))
+    checks.update(_bounds(P, seg, printing, mv))
+    layer_checks, h1 = _layers(P, objects, seg, info, printing, obj_of_seg, cats, pv, opv)
+    checks.update(layer_checks)
+    checks["tools"], used = _tools(objects, fils, seg, info, printing, obj_of_seg, cats, pv, color_changes)
     checks["temperatures"] = _temperatures(P, resolved, used)
     checks.update(_compromises(used, checks["temperatures"]))
 
-    # unlocated extrusion in the print
     unl = {k: round(v, 3) for k, v in P.unlocated_by_region.items()}
     checks["unlocated"] = _c(unl.get("print", 0.0) <= 0.01,
                              "no extrusion of the print from an unknown position (it could not be checked)",
                              got={"by_region_mm": unl})
-
-    # extrusion_volume
     checks["extrusion_volume"] = _volume(objects, vol, printing, obj_of_seg, cats, opv, h1)
-
-    # footprint
     checks["footprint"] = _footprint(objects, seg, info, printing, obj_of_seg, cats, vol, pv, opv, tower_bbox)
 
-    # wrapping-detection zone
     wz = mv("wrapping_exclude_area")
     if wz and printing.any():
         poly = _poly(wz)
@@ -331,12 +329,9 @@ def check_gcode(P: G.Parsed, resolved: dict, objects: list[dict], tower_bbox: li
             n_in = int(inside(np.vstack([seg[printing][:, 0:2], seg[printing][:, 2:4]]), poly).sum())
             checks["wrapping_area"] = _c(n_in == 0, "no extrusion in the machine's wrapping-detection zone",
                                          hard=False, got={"points_inside": n_in}, expected={"zone": poly.tolist()})
-
-    # extrusion with nothing below it
     if printing.any():
         checks["unsupported_extrusion"], checks["long_bridges"] = _support(P, pv, mv, objects, obj_of_seg, opv)
 
-    # estimates (OrcaSlicer's vs ours)
     checks["estimates"], estimate = _estimates(P, fils, diam)
     estimate["tool_changes"] = tool_changes(P)
     fa = flush_adequacy(P, resolved, diam, flush_reference)

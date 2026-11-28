@@ -322,29 +322,19 @@ def object_filaments(o: dict) -> list[int]:
     return [int(o.get("filament", 1))]
 
 
-def validate_study(st, base_dir: str | Path | None = None, vendor: P.Vendor | None = None) -> dict:
-    """{ok, errors, warnings, estimate}. Each error says what to change. With `vendor` (OrcaSlicer's
-    profiles) the profiles are resolved too."""
-    errors, warnings = [], []
-    if not isinstance(st, dict):
-        return {"ok": False, "errors": ["a study is a JSON object"], "warnings": [], "estimate": None}
-    try:
-        st, notes = expand(st, base_dir)
-        warnings += notes
-    except ValueError as e:
-        return {"ok": False, "errors": [str(e)], "warnings": warnings, "estimate": None}
-    unknown = {k for k in set(st) - STUDY_KEYS if not str(k).startswith("_")}
-    if unknown:
-        errors.append(f"unknown keys {sorted(unknown)}; a study has {sorted(STUDY_KEYS)}")
+def _validate_printer(st: dict, errors: list[str]) -> None:
     pr = st.get("printer")
     if not isinstance(pr, dict) or not pr.get("model"):
         errors.append("printer: give {'model': 'H2S'|'P2S', 'nozzle': 0.4}")
     elif "nozzle" in pr and not _num(pr["nozzle"]):
         errors.append("printer.nozzle: a number in mm (0.2, 0.4, 0.6, 0.8)")
+
+
+def _validate_filaments(st: dict, errors: list[str]) -> list:
     fils = st.get("filaments")
     if not isinstance(fils, list) or not fils or not all(isinstance(f, dict) for f in fils):
         errors.append("filaments: a list of {'profile': 'Bambu PLA Basic'} or {'type': 'PLA', ...}")
-        fils = []
+        return []
     for i, f in enumerate(fils):
         bad = set(f) - {"profile", "type", "brand", "variant", "color"}
         if bad:
@@ -352,11 +342,15 @@ def validate_study(st, base_dir: str | Path | None = None, vendor: P.Vendor | No
                           + ("; 'extruder' was for the H2D, which is not supported" if "extruder" in bad else ""))
         if f.get("color") and not re.fullmatch(r"#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?", str(f["color"])):
             errors.append(f"filaments[{i}].color: '#RRGGBB'")
+    return fils
+
+
+def _validate_objects(st: dict, fils: list, names: list[str], base_dir, errors: list[str],
+                      warnings: list[str]) -> tuple[list, int]:
     objs = st.get("objects")
     if not isinstance(objs, list) or not objs:
         errors.append("objects: a list of {'part': {'step': path}, 'filament': 1, ...}")
-        objs = []
-    names = object_names(st)
+        return [], 0
     if len(set(names)) != len(names):
         errors.append(f"objects: names must be unique, got {names}")
     n_parts = 0
@@ -418,6 +412,10 @@ def validate_study(st, base_dir: str | Path | None = None, vendor: P.Vendor | No
                 errors.append(f"{where}.at: [x, y] in mm (the centre on the plate)")
             elif o.get("copies", 1) != 1:
                 errors.append(f"{where}: 'at' places one copy; use copies 1 (or separate objects)")
+    return objs, n_parts
+
+
+def _validate_run_and_layout(st: dict, errors: list[str]) -> None:
     exp = st.get("expect", [])
     if not isinstance(exp, list) or not all(isinstance(e, dict) and isinstance(e.get("quantity"), str) and _num(e.get("value"))
                                             and (e.get("tol") is None or _num(e["tol"])) for e in exp):
@@ -441,10 +439,13 @@ def validate_study(st, base_dir: str | Path | None = None, vendor: P.Vendor | No
             errors.append("layout.gap: mm between parts, 0..50")
         if "brims_may_overlap" in lay and not isinstance(lay["brims_may_overlap"], bool):
             errors.append("layout.brims_may_overlap: true or false")
+
+
+def _validate_accept(st: dict, names: list[str], errors: list[str]) -> None:
     acc = st.get("accept", [])
     if not isinstance(acc, list):
         errors.append("accept: [{check, object, z_range, reason}]")
-        acc = []
+        return
     for i, a in enumerate(acc):
         if not isinstance(a, dict) or set(a) - ACCEPT_KEYS:
             errors.append(f"accept[{i}]: {{check, object, z_range: [z0, z1], reason}}")
@@ -459,45 +460,75 @@ def validate_study(st, base_dir: str | Path | None = None, vendor: P.Vendor | No
         zr = a.get("z_range")
         if zr is not None and not (isinstance(zr, list) and len(zr) == 2 and all(_num(z) for z in zr) and zr[0] <= zr[1]):
             errors.append(f"accept[{i}].z_range: [z0, z1] in mm")
+
+
+def _validate_intent_schedule(st: dict, fils: list, errors: list[str]) -> None:
     intent = st.get("intent") or {}
-    if isinstance(intent, dict):
-        for i, c in enumerate(intent.get("color_changes") or []):
-            if not (isinstance(c, dict) and set(c) <= {"z", "filament"} and _num(c.get("z")) and c["z"] > 0 and
-                    isinstance(c.get("filament"), int) and 1 <= c["filament"] <= max(1, len(fils))):
-                errors.append(f"intent.color_changes[{i}]: {{z: mm > 0, filament: 1..{len(fils)}}}")
-        zs = [c.get("z") for c in intent.get("color_changes") or [] if isinstance(c, dict)]
-        if len(set(zs)) != len(zs):
-            errors.append("intent.color_changes: one change per height")
-        if not isinstance(intent.get("color_changes", []), list):
-            errors.append("intent.color_changes: a list of {z, filament}")
-        for i, c in enumerate(intent.get("pauses") or []):
-            if not (isinstance(c, dict) and set(c) <= {"z", "note"} and _num(c.get("z")) and c["z"] > 0):
-                errors.append(f"intent.pauses[{i}]: {{z: mm > 0, note: text}}")
-        if not isinstance(intent.get("pauses", []), list):
-            errors.append("intent.pauses: a list of {z, note}")
+    if not isinstance(intent, dict):
+        return
+    for i, c in enumerate(intent.get("color_changes") or []):
+        if not (isinstance(c, dict) and set(c) <= {"z", "filament"} and _num(c.get("z")) and c["z"] > 0 and
+                isinstance(c.get("filament"), int) and 1 <= c["filament"] <= max(1, len(fils))):
+            errors.append(f"intent.color_changes[{i}]: {{z: mm > 0, filament: 1..{len(fils)}}}")
+    zs = [c.get("z") for c in intent.get("color_changes") or [] if isinstance(c, dict)]
+    if len(set(zs)) != len(zs):
+        errors.append("intent.color_changes: one change per height")
+    if not isinstance(intent.get("color_changes", []), list):
+        errors.append("intent.color_changes: a list of {z, filament}")
+    for i, c in enumerate(intent.get("pauses") or []):
+        if not (isinstance(c, dict) and set(c) <= {"z", "note"} and _num(c.get("z")) and c["z"] > 0):
+            errors.append(f"intent.pauses[{i}]: {{z: mm > 0, note: text}}")
+    if not isinstance(intent.get("pauses", []), list):
+        errors.append("intent.pauses: a list of {z, note}")
+
+
+def _validate_profiles(st: dict, objs: list, names: list[str], vendor: P.Vendor | None,
+                       errors: list[str], warnings: list[str]) -> None:
+    if vendor is None:
+        warnings.append("OrcaSlicer's profiles were not found here: printer, filament and setting names "
+                        "are not checked (install OrcaSlicer, or set P3DT_ORCA_PROFILES)")
+        return
+    try:
+        r = P.resolve(vendor, st)
+        errors += mix_temperature(st, r)
+        warnings += r["warnings"]
+        for k, o in enumerate(objs):
+            unknown = sorted(set(o.get("settings") or {}) - P.process_keys(r))
+            if unknown and o.get("_settings_from_3mf"):
+                warnings.append(f"objects[{k}] ({names[k]}): 3MF settings OrcaSlicer does not have, left out: {unknown}")
+            elif unknown:
+                errors.append(f"objects[{k}].settings: {unknown} are not OrcaSlicer process settings")
+    except P.ProfileError as e:
+        errors.append(str(e))
+
+
+def validate_study(st, base_dir: str | Path | None = None, vendor: P.Vendor | None = None) -> dict:
+    """{ok, errors, warnings, estimate}. Each error says what to change. With `vendor` (OrcaSlicer's
+    profiles) the profiles are resolved too."""
+    errors, warnings = [], []
+    if not isinstance(st, dict):
+        return {"ok": False, "errors": ["a study is a JSON object"], "warnings": [], "estimate": None}
+    try:
+        st, notes = expand(st, base_dir)
+        warnings += notes
+    except ValueError as e:
+        return {"ok": False, "errors": [str(e)], "warnings": warnings, "estimate": None}
+    unknown = {k for k in set(st) - STUDY_KEYS if not str(k).startswith("_")}
+    if unknown:
+        errors.append(f"unknown keys {sorted(unknown)}; a study has {sorted(STUDY_KEYS)}")
+    _validate_printer(st, errors)
+    fils = _validate_filaments(st, errors)
+    names = object_names(st)
+    objs, n_parts = _validate_objects(st, fils, names, base_dir, errors, warnings)
+    _validate_run_and_layout(st, errors)
+    _validate_accept(st, names, errors)
+    _validate_intent_schedule(st, fils, errors)
     if "view" in st and not isinstance(st["view"], bool):
         errors.append("view: true or false")
     if "allow_mix_temp" in st and not isinstance(st["allow_mix_temp"], bool):
         errors.append("allow_mix_temp: true or false")
-
-    # profiles (only when the rest is sound and OrcaSlicer's profiles are here)
     if not errors:
-        if vendor is None:
-            warnings.append("OrcaSlicer's profiles were not found here: printer, filament and setting names "
-                            "are not checked (install OrcaSlicer, or set P3DT_ORCA_PROFILES)")
-        else:
-            try:
-                r = P.resolve(vendor, st)
-                errors += mix_temperature(st, r)
-                warnings += r["warnings"]
-                for k, o in enumerate(objs):
-                    unknown = sorted(set(o.get("settings") or {}) - P.process_keys(r))
-                    if unknown and o.get("_settings_from_3mf"):
-                        warnings.append(f"objects[{k}] ({names[k]}): 3MF settings OrcaSlicer does not have, left out: {unknown}")
-                    elif unknown:
-                        errors.append(f"objects[{k}].settings: {unknown} are not OrcaSlicer process settings")
-            except P.ProfileError as e:
-                errors.append(str(e))
+        _validate_profiles(st, objs, names, vendor, errors, warnings)
     passes = 2 if isinstance(st.get("intent"), dict) and st["intent"].get("supports") == "needed" else 1  # at most two slices
     estimate = {"minutes": round((0.5 + 0.2 * n_parts) * passes, 1), "procs": 1, "mem_mb": 1500} if not errors else None
     return {"ok": not errors, "errors": errors, "warnings": warnings, "estimate": estimate}
