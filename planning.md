@@ -162,6 +162,10 @@ OrcaSlicer versions are in the README; this file keeps decisions, setup, lessons
   times, flushes and tool changes, all reliable (run_20261128_163056_6dc0cf). The new `seconds.check_phases`
   shows the plate pictures take most of the check time on detailed meshes (panda 14.8 s, CAT 17.2 s of
   17-19 s): `thumbs.render` is the next thing to speed up.
+- **2026.11.28.4:** `thumbs._raster` vectorized (triangles batched by pixel-box size, ties to the first drawn):
+  pixel-identical to the old loop (test against tests/thumbs_reference.py), 20-50x faster (panda 6.2 s -> 0.2 s
+  per view in the sandbox). Mac (run_20261128_164526_bb03cb): pictures panda 14.8 -> 0.39 s, CAT 17.2 -> 0.35 s;
+  all 15 PNGs byte-identical to the previous run; results unchanged.
 
 ## Open
 

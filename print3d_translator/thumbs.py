@@ -40,19 +40,31 @@ def _hex(c: str) -> np.ndarray:
     return np.array([int(c[i:i + 2], 16) for i in (0, 2, 4)], dtype=float)
 
 
+CANDIDATES = 2_000_000     # (triangle, pixel) pairs tested at once: bounds the memory of one batch
+
+
 def _raster(objects: list[dict], to_view, fit_lo, fit_hi, size: int, cull_up: bool) -> dict:
     """z-buffer render. to_view(points (n,3)) -> view coordinates (x right, y up, z toward the viewer).
-    fit_lo/fit_hi: the view-space (x, y) box mapped onto the image (kept square, centred)."""
+    fit_lo/fit_hi: the view-space (x, y) box mapped onto the image (kept square, centred).
+
+    Vectorized: the triangles are grouped by the size of their pixel bounding box (1, 2, 4, ... px), and each
+    group is tested against all pixels of its box at once (barycentric coordinates, as before). A pixel takes
+    the nearest candidate, and on equal depth the triangle drawn first (its index is kept per pixel across
+    batches), so the result equals drawing the triangles one by one in order (tests/thumbs_reference.py).
+    A 500,000-triangle part takes about a second instead of 15."""
     span = max(fit_hi[0] - fit_lo[0], fit_hi[1] - fit_lo[1], 1e-9)
     scale = (size - 1) / span
     ox = (size - 1 - (fit_hi[0] - fit_lo[0]) * scale) / 2
     oy = (size - 1 - (fit_hi[1] - fit_lo[1]) * scale) / 2
-    zbuf = np.full((size, size), -np.inf)
-    lit = np.zeros((size, size, 3))
-    flat = np.zeros((size, size, 3))
-    ids = np.zeros((size, size), dtype=np.int64)
-    alpha = np.zeros((size, size), dtype=np.uint8)
-    for o in objects:
+    npx = size * size
+    zbuf = np.full(npx, -np.inf)
+    tbuf = np.full(npx, np.iinfo(np.int64).max)          # the triangle that drew each pixel (ties: the earlier)
+    lit = np.zeros((npx, 3))
+    flat = np.zeros((npx, 3))
+    ids = np.zeros(npx, dtype=np.int64)
+    alpha = np.zeros(npx, dtype=np.uint8)
+    PX, PY, Z, LAM, COL, IDS = [], [], [], [], [], []
+    for o in objects:                                   # every triangle of the plate, in drawing order
         tri = np.asarray(o["tri"], dtype=float)
         col = _hex(o.get("color"))
         n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
@@ -63,45 +75,74 @@ def _raster(objects: list[dict], to_view, fit_lo, fit_hi, size: int, cull_up: bo
         vn = to_view(n + 0.0, normal=True)
         facing = vn[:, 2] > 1e-9 if cull_up else np.ones(len(V), dtype=bool)
         V, n = V[facing], n[facing]
-        lam = 0.30 + 0.70 * np.clip(n @ LIGHT, 0, 1)
-        px = ox + (V[:, :, 0] - fit_lo[0]) * scale
-        py = (size - 1) - (oy + (V[:, :, 1] - fit_lo[1]) * scale)
-        for k in range(len(V)):
-            x, y, z = px[k], py[k], V[k, :, 2]
-            i0, i1 = int(max(math.floor(x.min()), 0)), int(min(math.ceil(x.max()), size - 1))
-            j0, j1 = int(max(math.floor(y.min()), 0)), int(min(math.ceil(y.max()), size - 1))
-            if i1 < i0 or j1 < j0:
-                continue
-            d = (y[1] - y[2]) * (x[0] - x[2]) + (x[2] - x[1]) * (y[0] - y[2])
-            if abs(d) < 1e-12:
-                continue
-            X, Y = np.meshgrid(np.arange(i0, i1 + 1) + 0.0, np.arange(j0, j1 + 1) + 0.0)
-            w0 = ((y[1] - y[2]) * (X - x[2]) + (x[2] - x[1]) * (Y - y[2])) / d
-            w1 = ((y[2] - y[0]) * (X - x[2]) + (x[0] - x[2]) * (Y - y[2])) / d
-            w2 = 1 - w0 - w1
-            inside = (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
-            if not inside.any():
-                continue
-            zz = w0 * z[0] + w1 * z[1] + w2 * z[2]
-            sub = zbuf[j0:j1 + 1, i0:i1 + 1]
-            win = inside & (zz > sub)
-            if not win.any():
-                continue
-            sub[win] = zz[win]
-            lit[j0:j1 + 1, i0:i1 + 1][win] = col * lam[k]
-            flat[j0:j1 + 1, i0:i1 + 1][win] = col
-            ids[j0:j1 + 1, i0:i1 + 1][win] = int(o.get("identify_id") or 0)
-            alpha[j0:j1 + 1, i0:i1 + 1][win] = 255
+        PX.append(ox + (V[:, :, 0] - fit_lo[0]) * scale)
+        PY.append((size - 1) - (oy + (V[:, :, 1] - fit_lo[1]) * scale))
+        Z.append(V[:, :, 2])
+        LAM.append(0.30 + 0.70 * np.clip(n @ LIGHT, 0, 1))
+        COL.append(np.repeat(col[None, :], len(V), axis=0))
+        IDS.append(np.full(len(V), int(o.get("identify_id") or 0), dtype=np.int64))
+    if PX:
+        px, py, z = np.concatenate(PX), np.concatenate(PY), np.concatenate(Z)
+        lam, cols, oid = np.concatenate(LAM), np.concatenate(COL), np.concatenate(IDS)
+        i0 = np.maximum(np.floor(px.min(axis=1)), 0).astype(np.int64)
+        i1 = np.minimum(np.ceil(px.max(axis=1)), size - 1).astype(np.int64)
+        j0 = np.maximum(np.floor(py.min(axis=1)), 0).astype(np.int64)
+        j1 = np.minimum(np.ceil(py.max(axis=1)), size - 1).astype(np.int64)
+        d = (py[:, 1] - py[:, 2]) * (px[:, 0] - px[:, 2]) + (px[:, 2] - px[:, 1]) * (py[:, 0] - py[:, 2])
+        keep = (i1 >= i0) & (j1 >= j0) & (np.abs(d) >= 1e-12)
+        bw, bh = i1 - i0 + 1, j1 - j0 + 1
+        side = np.where(keep, np.maximum(bw, bh), 0)
+        cls = np.zeros(len(side), dtype=np.int64)
+        cls[keep] = np.ceil(np.log2(side[keep])).astype(np.int64)
+        idx_all = np.arange(len(side))
+        for c in np.unique(cls[keep]):
+            s = 1 << int(c)
+            members = idx_all[keep & (cls == c)]
+            step = max(1, CANDIDATES // (s * s))
+            dy, dx = np.divmod(np.arange(s * s), s)
+            for b0 in range(0, len(members), step):
+                t = members[b0:b0 + step]
+                X = i0[t, None] + dx[None, :]
+                Y = j0[t, None] + dy[None, :]
+                inbox = (dx[None, :] < bw[t, None]) & (dy[None, :] < bh[t, None])
+                x, y, zt, dt = px[t], py[t], z[t], d[t]
+                w0 = ((y[:, 1, None] - y[:, 2, None]) * (X - x[:, 2, None])
+                      + (x[:, 2, None] - x[:, 1, None]) * (Y - y[:, 2, None])) / dt[:, None]
+                w1 = ((y[:, 2, None] - y[:, 0, None]) * (X - x[:, 2, None])
+                      + (x[:, 0, None] - x[:, 2, None]) * (Y - y[:, 2, None])) / dt[:, None]
+                w2 = 1 - w0 - w1
+                inside = inbox & (w0 >= -1e-6) & (w1 >= -1e-6) & (w2 >= -1e-6)
+                if not inside.any():
+                    continue
+                zz = w0 * zt[:, 0, None] + w1 * zt[:, 1, None] + w2 * zt[:, 2, None]
+                ti = np.broadcast_to(t[:, None], X.shape)[inside]
+                p = (Y * size + X)[inside]
+                zc = zz[inside]
+                order = np.lexsort((ti, -zc, p))            # per pixel: nearest first, then the earliest triangle
+                p, zc, ti = p[order], zc[order], ti[order]
+                first = np.ones(len(p), dtype=bool)
+                first[1:] = p[1:] != p[:-1]
+                p, zc, ti = p[first], zc[first], ti[first]
+                zb = zbuf[p]
+                win = (zc > zb) | ((zc == zb) & (ti < tbuf[p]))
+                p, zc, ti = p[win], zc[win], ti[win]
+                zbuf[p] = zc
+                tbuf[p] = ti
+                lit[p] = cols[ti] * lam[ti, None]
+                flat[p] = cols[ti]
+                ids[p] = oid[ti]
+                alpha[p] = 255
 
     def rgba(rgb):
         out = np.zeros((size, size, 4), dtype=np.uint8)
-        out[..., :3] = np.clip(rgb, 0, 255).astype(np.uint8)
-        out[..., 3] = alpha
+        out[..., :3] = np.clip(rgb.reshape(size, size, 3), 0, 255).astype(np.uint8)
+        out[..., 3] = alpha.reshape(size, size)
         return out
 
+    idg = ids.reshape(size, size)
     pick = np.zeros((size, size, 4), dtype=np.uint8)
-    pick[..., 0], pick[..., 1], pick[..., 2] = ids & 255, (ids >> 8) & 255, (ids >> 16) & 255
-    pick[..., 3] = alpha
+    pick[..., 0], pick[..., 1], pick[..., 2] = idg & 255, (idg >> 8) & 255, (idg >> 16) & 255
+    pick[..., 3] = alpha.reshape(size, size)
     return {"lit": rgba(lit), "flat": rgba(flat), "pick": pick}
 
 

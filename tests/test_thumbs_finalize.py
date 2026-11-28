@@ -130,3 +130,35 @@ def test_finalize_pads_filament_maps_like_the_gui(tmp_path):
     with zipfile.ZipFile(p) as z:
         assert '\t"filament_map": [\n\t\t"1",\n\t\t"1"\n\t],' in z.read("Metadata/project_settings.config").decode()
     assert A.finalize(p, "N7")["changed"] == []
+
+
+def test_vectorized_raster_equals_one_by_one():
+    """thumbs._raster (batched by triangle size, 2026.11.28.4) gives the same pixels as drawing the triangles one
+    by one (tests/thumbs_reference.py), z ties included: two identical boxes in one place (the first drawn
+    wins), large and sub-pixel triangles mixed, several batches (small CANDIDATES)."""
+    import thumbs_reference as REF
+    rng = np.random.default_rng(3)
+    c = rng.uniform([20, 20, 0], [236, 236, 40], size=(3000, 1, 3))
+    soup = c + rng.normal(scale=rng.choice([0.05, 0.5, 5, 40], size=(3000, 1, 1)), size=(3000, 3, 3))
+    box = M.place(M.box(30, 30, 10), (128, 128))
+    objs = [{"tri": soup, "color": "#C0A080", "identify_id": 5},
+            {"tri": box, "color": "#FF0000", "identify_id": 92}, {"tri": box, "color": "#0000FF", "identify_id": 300}]
+    view = thumbs._iso()
+    pts = np.concatenate([o["tri"].reshape(-1, 3) for o in objs])
+    vp = view(pts)
+    cases = [(lambda p, normal=False: p.copy(), BED.min(axis=0), BED.max(axis=0)),
+             (view, vp[:, :2].min(axis=0), vp[:, :2].max(axis=0))]
+    old = thumbs.CANDIDATES
+    try:
+        for cand in (old, 5000):
+            thumbs.CANDIDATES = cand
+            for to_view, lo, hi in cases:
+                for cull in (True, False):
+                    a = thumbs._raster(objs, to_view, lo, hi, 256, cull)
+                    b = REF.raster_loop(objs, to_view, lo, hi, 256, cull)
+                    for k in a:
+                        assert np.array_equal(a[k], b[k]), (cand, cull, k)
+    finally:
+        thumbs.CANDIDATES = old
+    pick = thumbs._raster(objs[1:], cases[0][0], cases[0][1], cases[0][2], 256, True)["pick"]
+    assert set(pick[pick[..., 3] == 255][:, 0].tolist()) == {92}          # equal depth: the first box drawn

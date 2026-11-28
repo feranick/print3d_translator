@@ -3,6 +3,10 @@
 All notable changes to `print3d_translator` (`p3dt`) are documented in this file.
 Versions follow `YYYY.MM.DD.N` (date + incremental release number), with the single source of truth in `print3d_translator/__init__.py`.
 
+## 2026.11.28.4
+- **Faster plate pictures (`thumbs.py`)**: the rasterizer no longer draws one triangle at a time in Python. Triangles are grouped by the size of their pixel bounding box and each group is tested against its pixels at once; per pixel the nearest wins, and on equal depth the triangle drawn first (kept across batches), so the pictures are pixel-identical to before. Panda (501,000 triangles): 6.2 s -> 0.1-0.2 s per view; 12 A350 parts (608,000 triangles): all five pictures in 0.5 s (was about 13 s). `CANDIDATES` bounds one batch's memory. On the Mac: picture time panda 14.8 -> 0.39 s, CAT 17.2 -> 0.35 s, cabin C2 0.32 -> 0.21 s; checking a plate now takes 1.5-2.3 s instead of 17-19 s, and all 15 pictures of the three plates are byte-identical to 2026.11.28.3's.
+- **Tests**: `tests/thumbs_reference.py` keeps the one-by-one rasterizer; `test_vectorized_raster_equals_one_by_one` compares every image (top and isometric views, with and without culling, z ties, mixed triangle sizes, several batches).
+
 ## 2026.11.28.3
 - **Validator decomposition (`format.py`)**: Split `validate_study()` into focused per-section helpers (`_validate_printer`, `_validate_filaments`, `_validate_objects`, `_validate_run_and_layout`, `_validate_accept`, `_validate_intent_schedule`, `_validate_profiles`).
 - **Checker decomposition (`check.py`)**: Extracted `_bounds()`, `_layers()`, and `_tools()` from `check_gcode()` to mirror existing `_temperatures()`, `_volume()`, `_footprint()`, and `_support()`.
