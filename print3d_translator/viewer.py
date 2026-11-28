@@ -1,7 +1,6 @@
 """viewer.py — a self-contained 3D view of a study (<name>.view.html): the placed parts on the bed and the
 toolpaths our own G-code reader found, with a layer slider and colours by feature or by filament;
 extrusion with nothing below it (supports.unsupported) is drawn red in both modes.
-Version: 2026.11.11.1
 
 One HTML file, no internet needed: plain WebGL2 (no libraries), the geometry and toolpaths embedded as
 zlib-compressed binary (base64) and inflated by the browser (DecompressionStream). Open it in any recent
@@ -252,16 +251,17 @@ def for_study(folder, res: dict | None = None) -> str:
     """Writes <folder>/<name>.view.html for a finished study (from its result, profiles, placed STLs and
     G-code); returns the path."""
     from pathlib import Path
-    from . import check as C, mesh as M
+    from . import check as C, io_util as IO, mesh as M
     d = Path(folder)
     name = d.name
-    res = res if res is not None else json.loads((d / f"{name}.json").read_text())
+    res = res if res is not None else IO.read_json(d / f"{name}.json")
     if not res.get("ok"):
         raise ValueError(f"{name} did not slice ({res.get('why')}): nothing to show")
-    machine = json.loads((d / "profiles" / "machine.json").read_text())
+    machine = IO.read_json(d / "profiles" / "machine.json")
     fil_files = sorted((d / "profiles").glob("filament_*.json"), key=lambda p: int(p.stem.split("_")[1]))
-    colors = [C._first(json.loads(f.read_text()).get("filament_colour"), "#c8c8c8") for f in fil_files]
-    asm = json.loads((d / "assemble.json").read_text())["plates"][0]["objects"]
+    colors = [IO.first(IO.read_json(f).get("filament_colour"), "#c8c8c8") for f in fil_files]
+    plate = IO.read_json(d / "assemble.json")["plates"][0]
+    asm = plate["objects"]
     objs = [{"name": Path(o["path"]).stem, "tri": M.read_stl(d / "objects" / Path(o["path"]).name),
              "color": colors[o["filaments"][0] - 1] if o["filaments"][0] - 1 < len(colors) else "#c8c8c8"} for o in asm]
     gpath = d / f"{name}.gcode"
@@ -269,8 +269,7 @@ def for_study(folder, res: dict | None = None) -> str:
     flags, unsup = None, None
     if P is not None and len(P.segments):
         from . import supports as S
-        process = json.loads((d / "profiles" / "process.json").read_text())
-        plate = json.loads((d / "assemble.json").read_text())["plates"][0]
+        process = IO.read_json(d / "profiles" / "process.json")
         own = {}                                    # G-code object name -> its own settings
         for e in plate["objects"]:
             ai = (e.get("assemble_index") or [0])[0]
@@ -278,7 +277,7 @@ def for_study(folder, res: dict | None = None) -> str:
                 own[Path(e["path"]).stem + "_1"] = e.get("print_params") or {}
         for ap in plate.get("assembled_params") or []:
             own[f"assemble_{ap['assemble_index']}"] = ap.get("print_params") or {}
-        nozzle = C._f(machine.get("nozzle_diameter"), 0.4)
+        nozzle = IO.to_float(machine.get("nozzle_diameter"), 0.4)
         groups = []
         for oi, oname in enumerate(P.objects):
             cfg = {**process, **own.get(oname, {})}
@@ -295,5 +294,5 @@ def for_study(folder, res: dict | None = None) -> str:
                "time": est.get("time"), "filament": f"{est.get('filament_g')} g" if est.get("filament_g") else None,
                "reliable": res.get("reliable"), "unsupported": unsup}
     out = d / f"{name}.view.html"
-    return write(out, objs, C._poly(machine.get("printable_area")), C._f(machine.get("printable_height"), 250), P,
+    return write(out, objs, C._poly(machine.get("printable_area")), IO.to_float(machine.get("printable_height"), 250), P,
                  colors, title=name, summary=summary, flags=flags)

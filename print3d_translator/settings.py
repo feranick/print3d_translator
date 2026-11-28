@@ -1,6 +1,5 @@
 """settings.py — p3dt's settings from a config file, for MCP clients that cannot set environment variables
 (the Gemini Mac app's Local MCP servers have no field for them).
-Version: 2026.11.18.1
 
 File: $P3DT_CONFIG, else ~/.config/p3dt/config.json, a JSON object such as
     {"P3DT_ORCA_PROFILES": "/Users/me/Software/orcaslicer-src/resources/profiles"}
@@ -19,9 +18,10 @@ Keys: the environment variables below (or their short names: "orca", "orca_profi
 """
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
+
+from . import io_util as IO
 
 KEYS = ("P3DT_ORCA", "P3DT_ORCA_PROFILES", "P3DT_OUT", "P3DT_WORKERS", "P3DT_TIMEOUT", "P3DT_MAX_TIMEOUT",
         "P3DT_IN_PROCESS")
@@ -37,7 +37,7 @@ def read() -> dict:
     p = path()
     if not p.is_file():
         return {}
-    data = json.loads(p.read_text())
+    data = IO.read_json(p)
     if not isinstance(data, dict):
         raise ValueError(f"{p}: a JSON object of settings, e.g. {{\"P3DT_ORCA_PROFILES\": \"/path\"}}")
     out = {}
@@ -79,5 +79,5 @@ def write(pairs: dict) -> Path:
         else:
             data[key] = str(v)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, indent=1) + "\n")
+    IO.write_json(p, data)
     return p

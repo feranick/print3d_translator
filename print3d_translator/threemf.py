@@ -1,7 +1,6 @@
 """threemf.py — reads 3MF files: plain ones (core spec + production extension components) and Bambu Studio /
 OrcaSlicer projects (Metadata/model_settings.config: object and part names, part types, filaments,
 per-object settings, plates).
-Version: 2026.11.16.2
 
 What is read:
   meshes          every build item, its components (parts) with their transforms, in mm ('unit' converted)

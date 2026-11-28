@@ -1,5 +1,4 @@
 """placement.py — puts the oriented parts and the prime tower on the plate, deterministically.
-Version: 2026.11.14.2
 
 OrcaSlicer's arrange is a heuristic and its default prime-tower position (165, 250) is off the P2S
 bed, so we place everything ourselves and lock the plate (need_arrange false).

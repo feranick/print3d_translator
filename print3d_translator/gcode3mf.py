@@ -1,6 +1,5 @@
 """gcode3mf.py — the Bambu .gcode.3mf archive: read it, check its structure, compare the settings it
 was sliced with against ours, and fill in what OrcaSlicer's CLI leaves out.
-Version: 2026.11.14.3
 
 Layout written by OrcaSlicer 2.4.2 (--export-3mf after --slice), as seen on the P2S:
   [Content_Types].xml, _rels/.rels, 3D/3dmodel.model (+ 3D/Objects/*.model without --min-save),

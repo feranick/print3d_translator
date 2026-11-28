@@ -1,7 +1,6 @@
 """check.py — independent checks of a sliced plate: the G-code (as gcode.py reads it) against the study,
 our flattened profiles and the placed geometry. Nothing here trusts OrcaSlicer's own summary; its
 estimates are only compared with ours.
-Version: 2026.11.16.2
 
 Each check is {passed, hard, why, got, expected, ...}. A failed hard check makes the result
 unreliable. The checks:
@@ -38,6 +37,7 @@ import math
 import numpy as np
 
 from . import gcode as G
+from . import io_util as IO
 from . import mesh as M
 
 TOL_Z = 0.005           # mm
@@ -46,33 +46,13 @@ SUPPORT_MARGIN = 5.0    # mm beyond the silhouette that supports may reach
 AUTO_BRIM_MAX = 10.0    # mm, allowance for brim_type auto_brim (assumption; see README)
 SEVERE_MAX = 5.0        # mm of extrusion more than 1 mm beyond support (noise allowance)
 
+_first = IO.first
+_f = IO.to_float
+_list = IO.split_list
+
 
 def _c(passed: bool, why: str, hard: bool = True, **kw) -> dict:
     return {"passed": bool(passed), "hard": hard, "why": why, **kw}
-
-
-def _first(v, default=None):
-    if isinstance(v, list):
-        v = v[0] if v else default
-    if isinstance(v, str) and ("," in v) and not v.replace(",", "").replace(".", "").replace("-", "").isalpha():
-        v = v.split(",")[0]
-    return default if v in (None, "") else v
-
-
-def _f(v, default=0.0) -> float:
-    v = _first(v, default)
-    try:
-        return float(str(v).rstrip("%"))
-    except (TypeError, ValueError):
-        return float(default)
-
-
-def _list(v) -> list:
-    if isinstance(v, list):
-        return v
-    if v is None or v == "":
-        return []
-    return str(v).split(",")
 
 
 def _poly(pts) -> np.ndarray:

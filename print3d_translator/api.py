@@ -1,5 +1,4 @@
 """api.py — what the CLI and the MCP server call. JSON in, JSON out.
-Version: 2026.11.18.1
 
     tool_status()                 versions; OrcaSlicer and its profiles found or not; build123d
     study_format()                the study format (with tool_status), for the caller to read
@@ -32,6 +31,7 @@ from pathlib import Path
 
 from . import __version__
 from . import format as F
+from . import io_util as IO
 from . import mesh as M
 from . import orca
 from . import profiles as P
@@ -105,7 +105,7 @@ def start(studies: dict, base_dir: str | None = None, prefix: str = "run") -> Pa
     if not isinstance(studies, dict) or not studies:
         raise ValueError("give {name: study}")
     d = _request_dir(prefix)
-    (d / "studies.json").write_text(json.dumps(studies, indent=1))
+    IO.write_json(d / "studies.json", studies)
     req = {"created": time.time(), "translator": __version__, "names": list(studies),
            "base_dir": str(Path(base_dir).resolve()) if base_dir else None}
     log = open(d / "worker.log", "w")
@@ -126,7 +126,7 @@ def start(studies: dict, base_dir: str | None = None, prefix: str = "run") -> Pa
         req["pid"] = os.getpid()        # the server itself: alive as long as the work can go on
         req["worker"] = "in_process"
         req.setdefault("worker_note", "P3DT_IN_PROCESS: the studies run inside the MCP server's own process")
-    (d / "request.json").write_text(json.dumps(req, indent=1))
+    IO.write_json(d / "request.json", req)
     if p is None:
         import threading
 
@@ -146,8 +146,8 @@ def run_request(folder: str | Path) -> None:
     from concurrent.futures import ThreadPoolExecutor
     from . import runner
     d = Path(folder)
-    studies = json.loads((d / "studies.json").read_text())
-    req = json.loads((d / "request.json").read_text()) if (d / "request.json").exists() else {}
+    studies = IO.read_json(d / "studies.json")
+    req = IO.read_json(d / "request.json", {}) or {}
     base = req.get("base_dir")
 
     def one(name):
@@ -169,8 +169,8 @@ def _alive(pid) -> bool:
 
 
 def _collect(d: Path) -> dict:
-    req = json.loads((d / "request.json").read_text()) if (d / "request.json").exists() else {}
-    names = req.get("names") or json.loads((d / "studies.json").read_text()).keys()
+    req = IO.read_json(d / "request.json", {}) or {}
+    names = req.get("names") or IO.read_json(d / "studies.json").keys()
     out = {"request": str(d), "translator": __version__, "studies": {}, "pending": [], "progress": {}}
     if req.get("worker_note"):
         out["worker"] = req["worker_note"]
@@ -179,12 +179,12 @@ def _collect(d: Path) -> dict:
         rf = d / n / f"{n}.json"
         if rf.exists():
             try:
-                out["studies"][n] = json.loads(rf.read_text())
+                out["studies"][n] = IO.read_json(rf)
                 continue
             except ValueError:
                 pass
         sf = d / n / "state.json"
-        st = json.loads(sf.read_text()) if sf.exists() else {"state": "queued"}
+        st = IO.read_json(sf, {"state": "queued"})
         if not worker_alive:
             out["studies"][n] = {"ok": False, "reliable": False, "why": "the worker stopped before this study "
                                  f"finished (see {d / 'worker.log'})", "errors": ["worker stopped"]}

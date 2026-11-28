@@ -1,5 +1,4 @@
 """supports.py — will the part print without supports? Two independent answers:
-Version: 2026.11.11.2
 
 1. From the geometry, before slicing (regions()): the part is voxelized at the real layer heights
    (vertical rays through a 0.25 mm grid, inside/outside from the mesh's crossings). On each layer,

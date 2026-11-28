@@ -1,6 +1,5 @@
 """mesh.py — triangle meshes as numpy arrays: STL read/write (binary and ASCII), boxes, transforms,
 bounding box, volume and area.
-Version: 2026.10.24.2
 
 A mesh is a float64 array of shape (n, 3, 3): n triangles, 3 vertices, xyz in mm.
 """

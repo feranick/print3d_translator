@@ -1,5 +1,4 @@
 """format.py — the study format (study_format) and static validation (validate): no slicing.
-Version: 2026.11.16.2
 
 A study is one plate: a Bambu Lab printer, its filaments, the objects on the plate and the intent.
 Validation checks keys, types, files and (when OrcaSlicer's profiles are found) resolves the
@@ -299,7 +298,7 @@ def _check_part(where: str, part, base_dir) -> tuple[list[str], list[str]]:
         errors.append(f"{where}: only the key '{form}'")
     if form in ("step", "b3dt", "goal"):
         try:
-            import build123d  # noqa: F401
+            __import__("build123d")
         except ImportError:
             errors.append(f"{where}.{form}: needs build123d here (pip install \"print3d-translator[cad]\"), "
                           f"or give an STL/3MF")
@@ -434,7 +433,7 @@ def validate_study(st, base_dir: str | Path | None = None, vendor: P.Vendor | No
             errors.append(f"run.timeout_s {run['timeout_s']} is above this machine's cap P3DT_MAX_TIMEOUT={cap}")
     lay = st.get("layout", {})
     if not isinstance(lay, dict) or set(lay) - LAYOUT_KEYS:
-        errors.append(f"layout: {{overlap: 'footprint'|'first_layer', gap: mm, brims_may_overlap: bool}}")
+        errors.append("layout: {overlap: 'footprint'|'first_layer', gap: mm, brims_may_overlap: bool}")
     else:
         if lay.get("overlap", "footprint") not in ("footprint", "first_layer"):
             errors.append("layout.overlap: 'footprint' or 'first_layer'")

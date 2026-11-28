@@ -1,7 +1,6 @@
 """gcode.py — an independent, streaming reader of OrcaSlicer / Bambu Lab G-code. It does not trust the
 slicer's summary: it follows every move and returns the extrusion segments, layers, tools, objects,
 features and temperatures, which check.py compares with the study.
-Version: 2026.11.16.1
 
 What it understands:
 - G0/G1 and arcs G2/G3 (I/J centre offsets, Z helix, P full turns), G90/G91, M82/M83, G92, G28.

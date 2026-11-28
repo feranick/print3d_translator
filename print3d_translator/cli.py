@@ -1,5 +1,4 @@
 """cli.py — the command line. Every command prints JSON; '-' reads the studies from stdin.
-Version: 2026.11.18.1
 
     p3dt status                         versions; OrcaSlicer and its profiles found or not
     p3dt format                         the study format

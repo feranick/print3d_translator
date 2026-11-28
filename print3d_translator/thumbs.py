@@ -1,6 +1,5 @@
 """thumbs.py — the plate pictures a Bambu .gcode.3mf carries, rendered from our own placed meshes (the
 OrcaSlicer 2.4.2 CLI cannot render them), as OrcaSlicer's GUI export has them (spike S4):
-Version: 2026.10.24.9
 
   plate_1.png          isometric view of the parts, zoomed to fit, lit (what the printer and Handy show)
   plate_1_small.png    the same, 128 x 128

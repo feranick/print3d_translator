@@ -1,5 +1,4 @@
 """flush.py — how much filament to purge on a filament change, from the two filaments' colours.
-Version: 2026.11.16.1
 
 Bambu Studio's colour-based flush model (FlushVolCalculator::calc_flush_vol), which OrcaSlicer's CLI also
 runs: a hue/saturation distance and a luminance step (dark -> light costs much more than light -> dark),

@@ -1,6 +1,5 @@
 """orca.py — the OrcaSlicer command line: find it, tell its version, build the command, run it in its
 own process group with a timeout and a cancel flag, and decode its exit status.
-Version: 2026.11.23.1
 
 The translator never asks OrcaSlicer to do anything but slice files: no printer, network or cloud
 options are ever passed. Geometry comes in through an assemble list (--load-assemble-list): one STL
@@ -9,7 +8,6 @@ orients nor arranges (both are heuristics).
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -18,6 +16,8 @@ import subprocess
 import time
 from functools import lru_cache
 from pathlib import Path
+
+from . import io_util as IO
 
 PINNED = "2.5.2"
 
@@ -209,7 +209,7 @@ def run(argv: list[str], cwd: str | Path, timeout: float = 600, cancel_file: str
     (stdout/stderr: the last 4000 characters; also written to orca.stdout / orca.stderr)."""
     cwd = Path(cwd)
     cwd.mkdir(parents=True, exist_ok=True)
-    (cwd / "command.json").write_text(json.dumps(argv, indent=1) + "\n")
+    IO.write_json(cwd / "command.json", argv)
     t0 = time.monotonic()
     timed_out = cancelled = False
     with open(cwd / "orca.stdout", "w") as so, open(cwd / "orca.stderr", "w") as se:
@@ -245,7 +245,7 @@ def run(argv: list[str], cwd: str | Path, timeout: float = 600, cancel_file: str
     rj = cwd / "result.json"                       # written by Linux builds only
     if rj.is_file():
         try:
-            out["result_json"] = json.loads(rj.read_text())
+            out["result_json"] = IO.read_json(rj)
         except ValueError:
             pass
     return out

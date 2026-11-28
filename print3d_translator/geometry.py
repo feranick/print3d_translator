@@ -1,6 +1,5 @@
 """geometry.py — the parts: load them (STEP, STL, 3MF, a build123d-translator goal or result), orient
 them, and check them before slicing (fit, closed mesh, bed contact, unsupported regions, thin walls).
-Version: 2026.11.14.2
 
 Units mm, Z up. A loaded part is a dict:
   tri          (n, 3, 3) triangles, oriented, base on z = 0, centred on x = y = 0
@@ -15,9 +14,6 @@ build123d-translator.
 from __future__ import annotations
 
 import math
-import re
-import xml.etree.ElementTree as ET
-import zipfile
 from pathlib import Path
 
 import numpy as np

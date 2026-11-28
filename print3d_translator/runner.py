@@ -1,7 +1,6 @@
 """runner.py — one study end to end: validate, resolve profiles, load / orient / check / place the parts,
 write the flattened profiles, STLs and assemble list, run OrcaSlicer, fill in the archive's printer id,
 check everything independently, and write <name>.json (atomically).
-Version: 2026.11.18.1
 
 Study folder <name>/:
   profiles/          machine.json, process.json, filament_<i>.json (flattened copies; never the installed ones)
@@ -16,7 +15,6 @@ Study folder <name>/:
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import time
@@ -31,47 +29,20 @@ from . import format as F
 from . import gcode as G
 from . import gcode3mf as A
 from . import geometry as Gm
+from . import io_util as IO
 from . import mesh as M
 from . import orca
 from . import placement as PL
+from . import profiles as P
 from . import thumbs
 from . import threemf as T3
 from . import viewer
-from . import profiles as P
 
 DEFAULT_TIMEOUT = 600.0
 
-
-def _jsonable(o):
-    if isinstance(o, (np.integer,)):
-        return int(o)
-    if isinstance(o, (np.floating,)):
-        return None if not np.isfinite(o) else float(o)
-    if isinstance(o, np.ndarray):
-        return o.tolist()
-    if isinstance(o, (set, tuple)):
-        return list(o)
-    if isinstance(o, Path):
-        return str(o)
-    return str(o)
-
-
-def _clean(o):
-    """Replace inf/nan (not JSON) by None, recursively."""
-    if isinstance(o, float):
-        return o if np.isfinite(o) else None
-    if isinstance(o, dict):
-        return {k: _clean(v) for k, v in o.items()}
-    if isinstance(o, (list, tuple)):
-        return [_clean(v) for v in o]
-    return o
-
-
-def write_json(path: Path, data) -> None:
-    """Atomic: a temporary file, then rename."""
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(_clean(json.loads(json.dumps(data, default=_jsonable))), indent=1) + "\n")
-    os.replace(tmp, path)
+_clean = IO.clean
+write_json = IO.write_json
+_f = IO.to_float
 
 
 def _state(folder: Path, state: str, **kw) -> None:
@@ -80,10 +51,6 @@ def _state(folder: Path, state: str, **kw) -> None:
 
 def timeout_of(study: dict) -> float:
     return float((study.get("run") or {}).get("timeout_s") or os.environ.get("P3DT_TIMEOUT", DEFAULT_TIMEOUT))
-
-
-def _f(v, default=0.0) -> float:
-    return C._f(v, default)
 
 
 # ---------------------------------------------------------------- preparing (no slicing)
@@ -139,10 +106,10 @@ def prepare(name: str, study: dict, folder: Path, base_dir=None, exe: str | None
         settings = {kk: vv for kk, vv in (o.get("settings") or {}).items() if kk in pkeys}
         oproc = {**process, **{kk: str(vv) for kk, vv in settings.items()}}
         sp = C.support_params(lambda kk, d=None: oproc.get(kk, d), nozzle)
-        supports = "none" if not sp["supports"] else ("tree" if "tree" in str(C._first(oproc.get("support_type"), "")) else "auto")
+        supports = "none" if not sp["supports"] else ("tree" if "tree" in str(IO.first(oproc.get("support_type"), "")) else "auto")
         if (study.get("intent") or {}).get("supports") == "needed" and not settings.get("enable_support"):
             supports = "none"
-        brim_type = str(C._first(oproc.get("brim_type"), "auto_brim"))
+        brim_type = str(IO.first(oproc.get("brim_type"), "auto_brim"))
         brim = 0.0 if brim_type == "no_brim" else _f(oproc.get("brim_width"), 5)
         fils = sorted({q["filament"] for q in parts} | {c["filament"] for c in (study.get("intent") or {}).get("color_changes") or []})
         paint = o.get("_paint")
@@ -198,7 +165,7 @@ def prepare(name: str, study: dict, folder: Path, base_dir=None, exe: str | None
         w = _f(process.get("prime_tower_width"), 35)
         tower = {"w": w, "d": w, "halo": 5.0}
     wz = machine.get("wrapping_exclude_area")
-    exclude = C._poly(wz) if wz and len(C._list(wz) if isinstance(wz, str) else wz) >= 3 else None
+    exclude = C._poly(wz) if wz and len(IO.split_list(wz) if isinstance(wz, str) else wz) >= 3 else None
     plc = PL.place(instances, bed, tower, exclude, overlap=layout["overlap"], first_layer=first_layer)
     changes = r["set"]
     if plc["tower"]:
@@ -247,9 +214,9 @@ def prepare(name: str, study: dict, folder: Path, base_dir=None, exe: str | None
                 if k in machine}
         # the project's filament list: without it OrcaSlicer counts one filament, maps all to it and turns the prime
         # tower off ("disable prime tower for only one filament")
-        proj["filament_colour"] = [C._first(f_.get("filament_colour"), "#FFFFFF") for f_ in r["filaments"]]
+        proj["filament_colour"] = [IO.first(f_.get("filament_colour"), "#FFFFFF") for f_ in r["filaments"]]
         proj["filament_settings_id"] = list(r["names"]["filaments"])
-        proj["filament_type"] = [C._first(f_.get("filament_type"), "PLA") for f_ in r["filaments"]]
+        proj["filament_type"] = [IO.first(f_.get("filament_type"), "PLA") for f_ in r["filaments"]]
         proj["printer_settings_id"] = r["names"]["machine"]
         proj["print_settings_id"] = r["names"]["process"]
         tr = T3.write_trimmed(src["path"], model_in, src.get("plate"), [tuple(x) for x in src["select"]], by_oid,
@@ -265,7 +232,7 @@ def prepare(name: str, study: dict, folder: Path, base_dir=None, exe: str | None
     slice_dir.mkdir()
     argv = orca.command(exe, slice_dir, files["machine"], files["process"], files["filaments"],
                         model_in, r["plate"]["bed_type"],
-                        colours=[C._first(f_.get("filament_colour"), "#FFFFFF") for f_ in r["filaments"]] if src else None)
+                        colours=[IO.first(f_.get("filament_colour"), "#FFFFFF") for f_ in r["filaments"]] if src else None)
     if study.get("allow_mix_temp"):
         argv.append("--allow-mix-temp")
     return {"name": name, "folder": folder, "exe": exe, "vendor": vendor, "resolved": r, "objects": objects,
@@ -542,7 +509,7 @@ def _run_once(name: str, study: dict, folder: str | Path, base_dir=None, result:
             return res
         model_id = r["model"]["model_id"]
         pauses = (ctx["study"].get("intent") or {}).get("pauses") or []
-        pause_gcode = str(C._first(r["machine"].get("machine_pause_gcode"), "M400 U1") or "M400 U1")
+        pause_gcode = str(IO.first(r["machine"].get("machine_pause_gcode"), "M400 U1") or "M400 U1")
         if pauses:                                  # into the G-code the checks then read: the file printed
             a_ = A.read(arch)
             text, done = A.insert_pauses((a_["gcode"] or b"").decode("utf-8", "replace"), pauses, pause_gcode)
@@ -558,7 +525,7 @@ def _run_once(name: str, study: dict, folder: str | Path, base_dir=None, result:
         head = G.parse("\n".join((a0["gcode"] or b"").decode("utf-8", "replace").splitlines()[:40])).header
         images = None
         try:
-            colors = [C._first(f.get("filament_colour"), "#808080") for f in r["filaments"]]
+            colors = [IO.first(f.get("filament_colour"), "#808080") for f in r["filaments"]]
             images = thumbs.render([{"tri": t_, "color": colors[f_ - 1], "identify_id": int(ids.get(p["name"]) or 0)}
                                     for p in ctx["placed"] for (_, f_, t_) in p["parts"]],
                                    C._poly(r["machine"].get("printable_area")))

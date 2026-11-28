@@ -1,7 +1,6 @@
 """profiles.py — OrcaSlicer system profiles: find them, index them, flatten them, choose the machine,
 process and filament profiles for a study, apply the intent and overrides, and write the flattened
 copies the OrcaSlicer CLI loads.
-Version: 2026.11.16.1
 
 Why we flatten: OrcaSlicer 2.4.2's --load-settings / --load-filaments read one JSON file and do not
 follow "inherits" (OrcaSlicer issue #14718): every key a leaf profile does not set silently falls back
@@ -22,6 +21,8 @@ import re
 import shutil
 from functools import lru_cache
 from pathlib import Path
+
+from . import io_util as IO
 
 VENDOR = "BBL"
 META_KEYS = ("inherits", "include")     # dropped from flattened copies
@@ -123,7 +124,7 @@ def orca_keys() -> dict:
 def _orca_keys(version: str | None) -> dict:
     d = Path(__file__).with_name("data")
     p = d / f"orca_keys-{version}.json" if version else None
-    return json.loads((p if p and p.is_file() else d / "orca_keys.json").read_text())
+    return IO.read_json(p if p and p.is_file() else d / "orca_keys.json")
 
 
 def _vtuple(v) -> tuple | None:
@@ -137,7 +138,7 @@ def profile_versions(orca_exe: str | None, prof: Path | None) -> dict:
     (OrcaSlicer updated, but not the JSON profiles in P3DT_ORCA_PROFILES)."""
     out = {"read": None, "installed": None, "match": None}
     try:
-        out["read"] = json.loads((Path(prof) / f"{VENDOR}.json").read_text()).get("version") if prof else None
+        out["read"] = IO.read_json(Path(prof) / f"{VENDOR}.json").get("version") if prof else None
     except (OSError, ValueError):
         pass
     for d in (profile_dir_candidates(orca_exe) if orca_exe else []):
@@ -145,7 +146,7 @@ def profile_versions(orca_exe: str | None, prof: Path | None) -> dict:
             continue
         try:
             if (d / f"{VENDOR}.json").is_file():
-                out["installed"] = json.loads((d / f"{VENDOR}.json").read_text()).get("version")
+                out["installed"] = IO.read_json(d / f"{VENDOR}.json").get("version")
                 break
             if (d / f"{VENDOR}.opc").is_file():
                 head = (d / f"{VENDOR}.opc").read_bytes()[:256]
@@ -250,7 +251,7 @@ class Vendor:
         if not idx_file.is_file():
             raise ProfileError(f"no {vendor}.json in {self.root}: set P3DT_ORCA_PROFILES to OrcaSlicer's "
                                f"resources/profiles folder")
-        idx = json.loads(idx_file.read_text(encoding="utf-8"))
+        idx = IO.read_json(idx_file)
         self.version = idx.get("version")
         self.paths: dict[str, Path] = {}
         self.kinds: dict[str, str] = {}
@@ -269,7 +270,7 @@ class Vendor:
                 raise ProfileError(f"profile '{name}' is not in {self.vendor}.json")
             if not p.is_file():
                 raise ProfileError(f"profile '{name}': file {p} is missing")
-            self._raw[name] = json.loads(p.read_text(encoding="utf-8"))
+            self._raw[name] = IO.read_json(p)
         return self._raw[name]
 
     def chain(self, name: str) -> list[str]:
@@ -472,8 +473,7 @@ def apply_intent(process: dict, machine: dict, intent: dict, nozzle: float, chan
     return warnings
 
 
-def _as_list(v) -> list:
-    return v if isinstance(v, list) else [v]
+_as_list = IO.as_list
 
 
 INTENT_KEYS = {"preset", "process", "layer_height", "first_layer_height", "walls", "top_layers",
@@ -616,10 +616,7 @@ def process_keys(r: dict) -> set:
 # ---------------------------------------------------------------- flush volumes
 
 def _first_float(v, default=None):
-    try:
-        return float(_as_list(v)[0])
-    except (TypeError, ValueError, IndexError):
-        return default
+    return IO.to_float(v, default)
 
 
 def apply_flush(process: dict, machine: dict, filaments: list[dict], study: dict, changes: dict,
