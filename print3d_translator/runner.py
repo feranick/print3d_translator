@@ -71,7 +71,7 @@ def prepare(name: str, study: dict, folder: Path, base_dir=None, exe: str | None
                              f"which the translator does not read: set P3DT_ORCA_PROFILES to the JSON profiles of the "
                              f"same version (resources/profiles of its source tag; see README 'OrcaSlicer versions')")
         raise ValueError(f"OrcaSlicer's profiles not found next to {exe}: set P3DT_ORCA_PROFILES to its resources/profiles")
-    vendor = P.Vendor(prof)
+    vendor = P.get_vendor(prof)
     pv = P.profile_versions(exe, prof)
     profile_note = [] if pv["match"] is not False else [
         f"the profiles read ({prof}, vendor version {pv['read']}) are not the ones this OrcaSlicer ships ({pv['installed']}): "
@@ -286,19 +286,18 @@ def _load_parts(o: dict, base_dir, n_fil: int, oname: str, warnings: list) -> li
                 one = q.get("filament") or o.get("filament") or (next(iter(own - {None}), None)) or 1
                 fm = {x["filament"]: int(one) for x in sub if x["filament"]}
                 sub = [{**x, "filament": x["filament"] or int(one)} for x in sub]
-            if True:
-                if q.get("filament") is not None and "parts" not in o and o.get("filament") is not None:
-                    warnings.append(f"object {oname}: the 3MF assigns filaments {sorted(own - {None})} to its parts; "
-                                    f"kept ('filament' {o['filament']} applies to parts without one; map them with "
-                                    f"part.filament_map)")
-                for x in sub:
-                    f = fm.get(x["filament"], x["filament"]) if x["filament"] else int(q.get("filament") or 1)
-                    if not 1 <= f <= n_fil:
-                        raise ValueError(f"object {oname}: 3MF part {x['name']} uses filament {f}; the study has {n_fil}: "
-                                         f"add filaments, or map it with part.filament_map {{'{x['filament']}': 1}}")
-                    out.append({"name": x["name"], "tri": x["tri"], "filament": f, "volume": abs(M.volume(x["tri"])),
-                                "volume_from": "mesh"})
-                continue
+            if q.get("filament") is not None and "parts" not in o and o.get("filament") is not None:
+                warnings.append(f"object {oname}: the 3MF assigns filaments {sorted(own - {None})} to its parts; "
+                                f"kept ('filament' {o['filament']} applies to parts without one; map them with "
+                                f"part.filament_map)")
+            for x in sub:
+                f = fm.get(x["filament"], x["filament"]) if x["filament"] else int(q.get("filament") or 1)
+                if not 1 <= f <= n_fil:
+                    raise ValueError(f"object {oname}: 3MF part {x['name']} uses filament {f}; the study has {n_fil}: "
+                                     f"add filaments, or map it with part.filament_map {{'{x['filament']}': 1}}")
+                out.append({"name": x["name"], "tri": x["tri"], "filament": f, "volume": abs(M.volume(x["tri"])),
+                            "volume_from": "mesh"})
+            continue
         if sub and len(sub) == 1 and sub[0].get("filament") and q.get("filament") is None and not o.get("filament"):
             # a one-part 3MF object: its own filament (mapped), unless the study gives one
             fm = {int(a): int(b) for a, b in (q["part"].get("filament_map") or {}).items()}
@@ -510,19 +509,20 @@ def _run_once(name: str, study: dict, folder: str | Path, base_dir=None, result:
         model_id = r["model"]["model_id"]
         pauses = (ctx["study"].get("intent") or {}).get("pauses") or []
         pause_gcode = str(IO.first(r["machine"].get("machine_pause_gcode"), "M400 U1") or "M400 U1")
-        if pauses:                                  # into the G-code the checks then read: the file printed
-            a_ = A.read(arch)
-            text, done = A.insert_pauses((a_["gcode"] or b"").decode("utf-8", "replace"), pauses, pause_gcode)
-            A.replace_gcode(arch, text)
-            if plain.exists():
-                plain.write_text(text, encoding="utf-8")
-            res["pauses"] = done
         a0 = A.read(arch)
+        gcode_text = (a0["gcode"] or b"").decode("utf-8", errors="replace")
+        if pauses:                                  # into the G-code the checks then read: the file printed
+            gcode_text, done = A.insert_pauses(gcode_text, pauses, pause_gcode)
+            A.replace_gcode(arch, gcode_text)
+            if plain.exists():
+                plain.write_text(gcode_text, encoding="utf-8")
+            res["pauses"] = done
         if ctx["study"].get("_paint_3mf"):
-            _match_markers(ctx["placed"], (a0["gcode"] or b"").decode("utf-8", "replace"))
+            _match_markers(ctx["placed"], gcode_text)
         ids = {o.get("name"): o.get("identify_id") for o in
                ((a0.get("slice_info") or {}).get("plates") or [{}])[0].get("objects", [])}
-        head = G.parse("\n".join((a0["gcode"] or b"").decode("utf-8", "replace").splitlines()[:40])).header
+        head = G.parse("\n".join(gcode_text.splitlines()[:40])).header
+        t_thumbs = time.monotonic()
         images = None
         try:
             colors = [IO.first(f.get("filament_colour"), "#808080") for f in r["filaments"]]
@@ -531,9 +531,12 @@ def _run_once(name: str, study: dict, folder: str | Path, base_dir=None, result:
                                    C._poly(r["machine"].get("printable_area")))
         except Exception as e:                           # pictures are cosmetic: never fail a print on them
             res["warnings"].append(f"thumbnails not rendered: {type(e).__name__}: {e}")
+        dt_thumbs = round(time.monotonic() - t_thumbs, 2)
+        t_fin = time.monotonic()
         fin = A.finalize(arch, model_id, head.get("first_layer_time_s"), images)
         patched = fin["changed"]
-        a = A.read(arch)
+        a = A.read(arch) if (patched or pauses) else a0
+        dt_fin = round(time.monotonic() - t_fin, 2)
         checks = A.check_archive(a, plain.read_bytes() if plain.exists() else None, model_id, r["model"]["nozzle"],
                                  len(r["filaments"]))
         rt = A.roundtrip(r["machine"], r["process"], r["filaments"], a.get("project") or {}, P.orca_keys()["keys"])
@@ -555,7 +558,10 @@ def _run_once(name: str, study: dict, folder: str | Path, base_dir=None, result:
             res["errors"] = [res["why"]]
             res["checks"] = checks
             return res
-        Pg = G.parse(a["gcode"].decode("utf-8", errors="replace"))
+        t_parse = time.monotonic()
+        Pg = G.parse(gcode_text)
+        dt_parse = round(time.monotonic() - t_parse, 2)
+        t_chk = time.monotonic()
         tb = next((o["bbox"] for o in ((a.get("plate_json") or {}).get("bbox_objects") or []) if o.get("name") == "wipe_tower"), None)
         gc = C.check_gcode(Pg, r, ctx["placed"], tower_bbox=tb, flush_reference=orca_flush,
                            color_changes=(ctx["study"].get("intent") or {}).get("color_changes"))
@@ -564,12 +570,14 @@ def _run_once(name: str, study: dict, folder: str | Path, base_dir=None, result:
         if pa:
             checks["paint_applied"] = pa
         if pauses:
-            checks["pauses"] = C.check_pauses(a["gcode"].decode("utf-8", errors="replace"), pauses, pause_gcode)
+            checks["pauses"] = C.check_pauses(gcode_text, pauses, pause_gcode)
         acc, unused = apply_accept(ctx["study"], checks, {p["name"]: p["object"] for p in ctx["placed"]})
         if acc:
             res["accepted"] = acc
         res["warnings"] += unused
+        dt_chk = round(time.monotonic() - t_chk, 2)
         seconds["check"] = round(time.monotonic() - t2, 2)
+        seconds["check_phases"] = {"thumbs": dt_thumbs, "finalize": dt_fin, "parse": dt_parse, "checks": dt_chk}
         si = ((a.get("slice_info") or {}).get("plates") or [{}])[0]
         res["warnings"] += [f"OrcaSlicer: {w.get('msg')}" for w in si.get("warnings", [])]
         res["warnings"] += [f"check {k}: {v.get('why')}" + (f" ({'; '.join(v['problems'][:3])})" if v.get("problems") else "")

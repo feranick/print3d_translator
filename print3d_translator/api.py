@@ -55,7 +55,7 @@ def workers() -> int:
 def _vendor() -> P.Vendor | None:
     prof = P.find_profiles(orca.find_orca())
     try:
-        return P.Vendor(prof) if prof else None
+        return P.get_vendor(prof) if prof else None
     except P.ProfileError:
         return None
 

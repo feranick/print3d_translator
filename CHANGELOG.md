@@ -3,6 +3,11 @@
 All notable changes to `print3d_translator` (`p3dt`) are documented in this file.
 Versions follow `YYYY.MM.DD.N` (date + incremental release number), with the single source of truth in `print3d_translator/__init__.py`.
 
+## 2026.11.28.2
+- **Vendor caching & faster profile flattening (`profiles.py`)**: Added `get_vendor()` cached by `(resolved root, vendor, mtime_ns, ino)` on `<vendor>.json` (used by `api._vendor()` and `runner.prepare()`) and replaced JSON round-trip cloning in `Vendor.flatten()` with `copy.deepcopy`.
+- **Deduplicated archive I/O & observability (`runner.py`)**: Eliminated redundant `gcode3mf.read()` calls and repeated G-code UTF-8 decodes in `_run_once()`, added `seconds.check_phases` (`thumbs`, `finalize`, `parse`, `checks`), and removed a leftover dead `if True:` branch in `_load_parts()`.
+- **Tests**: Added unit tests for `get_vendor()` cache hit/invalidation and `Vendor.flatten()` deep-copy isolation.
+
 ## 2026.11.28.1
 - **Single-source version**: `pyproject.toml` now reads `version` dynamically from `print3d_translator.__version__` (`[tool.setuptools.dynamic]`), and stale per-module `Version:` docstring headers have been removed across all modules.
 - **Leaf I/O utilities (`io_util.py`)**: Extracted pure-stdlib atomic `write_json` (eliminating double JSON serialization in `runner.py`), `read_json`, `clean`, `first`, `to_float`, `split_list`, and `as_list` into `print3d_translator/io_util.py`, wired across `runner.py`, `api.py`, `check.py`, `profiles.py`, `settings.py`, `viewer.py`, and `orca.py` (with backward-compatible aliases).

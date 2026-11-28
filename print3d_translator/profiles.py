@@ -14,6 +14,7 @@ Merge rule (as OrcaSlicer's PresetBundle): a key set in a child replaces the par
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -305,7 +306,7 @@ class Vendor:
             merged["name"] = name
             merged["from"] = "system"
             self._flat[name] = merged
-        return json.loads(json.dumps(self._flat[name]))
+        return copy.deepcopy(self._flat[name])
 
     def _leaves(self, kind: str) -> list[str]:
         """Instantiable profiles of a kind; index entries whose file is missing or unreadable are
@@ -354,6 +355,32 @@ class Vendor:
         if name not in self.paths or (offered and noz not in offered):
             raise ProfileError(f"printer.nozzle {noz} is not offered for the {mm['name']}; choose one of {offered}")
         return name, mm
+
+
+_VENDOR_CACHE: dict[tuple, Vendor] = {}
+_VENDOR_CACHE_MAX = 8
+
+
+def get_vendor(root: str | Path, vendor: str = VENDOR) -> Vendor:
+    """Cached Vendor keyed by (resolved root, vendor, mtime_ns, ino) of <vendor>.json."""
+    p = Path(root)
+    idx_file = p / f"{vendor}.json"
+    try:
+        st = idx_file.stat()
+        key = (str(p.resolve()), vendor, st.st_mtime_ns, st.st_ino)
+    except OSError:
+        return Vendor(p, vendor)
+    cached = _VENDOR_CACHE.get(key)
+    if cached is not None:
+        return cached
+    v = Vendor(p, vendor)
+    if len(_VENDOR_CACHE) >= _VENDOR_CACHE_MAX:
+        _VENDOR_CACHE.pop(next(iter(_VENDOR_CACHE)))
+    _VENDOR_CACHE[key] = v
+    return v
+
+
+get_vendor.cache_clear = _VENDOR_CACHE.clear
 
 
 # ---------------------------------------------------------------- choosing profiles

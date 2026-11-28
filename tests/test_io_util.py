@@ -59,3 +59,30 @@ def test_single_source_version():
     assert 'dynamic = ["version"]' in pyproject
     assert 'attr = "print3d_translator.__version__"' in pyproject
     assert __version__.count(".") == 3
+
+
+def test_get_vendor_caches_and_invalidates(tmp_path):
+    import os
+    from print3d_translator import profiles as P
+
+    P.get_vendor.cache_clear()
+    (tmp_path / "BBL" / "machine").mkdir(parents=True)
+    IO.write_json(tmp_path / "BBL" / "machine" / "m.json", {"name": "M", "vals": ["1"]})
+    idx = tmp_path / "BBL.json"
+    IO.write_json(idx, {"version": "1.0.0.0", "machine_list": [{"name": "M", "sub_path": "machine/m.json"}]})
+
+    v1 = P.get_vendor(tmp_path)
+    v2 = P.get_vendor(tmp_path)
+    assert v1 is v2
+
+    # flatten() returns independent deep copies
+    c1 = v1.flatten("M")
+    c2 = v1.flatten("M")
+    c1["vals"].append("2")
+    assert c2["vals"] == ["1"]
+
+    # modifying BBL.json mtime invalidates cache
+    st = idx.stat()
+    os.utime(idx, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    v3 = P.get_vendor(tmp_path)
+    assert v3 is not v1
