@@ -1,11 +1,12 @@
 # print3d_translator: planning
 
 Session context. A new chat starts with "Read planning.md and start."
-Status (2026-11-23): **2026.11.23.1, complete end to end, P2S and H2S only (H2D removed), pinned to
+Status (2026-11-28): **2026.11.28.3, complete end to end, P2S and H2S only (H2D removed), pinned to
 OrcaSlicer 2.5.2, verified on the Mac through MCP** (bench 3/3; cabin C2, the painted panda and the CAT
 keychain reliable, same results as on 2.5.1). A350 plate 1 printed successfully on the real P2S.
-Since 2026-11-14: colour-based flush (11.16.1), painted 3MF objects (11.16.2), sandboxed MCP clients (11.18.1).
-224 tests pass, 12 skip (sandbox). Details of the study format, the checker, placement, 3MF input and
+Since 2026-11-14: colour-based flush (11.16.1), painted 3MF objects (11.16.2), sandboxed MCP clients (11.18.1),
+OrcaSlicer 2.5.2 (11.23.1), refactoring (11.28.1-3: io_util, vendor cache, smaller functions; CHANGELOG.md).
+229 tests pass, 12 skip (sandbox). Details of the study format, the checker, placement, 3MF input and
 OrcaSlicer versions are in the README; this file keeps decisions, setup, lessons and history.
 
 ## Decisions
@@ -20,7 +21,8 @@ OrcaSlicer versions are in the README; this file keeps decisions, setup, lessons
   router or machines; MCP stdio only. `get_file` and a local `cancel` flag file are kept (cheap).
   Linux x86_64/aarch64 stay supported (AppImage layout, tests) but are secondary.
 - **Terminology:** "study" (one study = one plate), so API, CLI and MCP names match the other translators.
-- **Versioning:** YYYY.MM.DD.x in `__init__.py`, `pyproject.toml`, module docstrings and the README versions table.
+- **Versioning:** YYYY.MM.DD.x, one source: `print3d_translator/__init__.py` (`pyproject.toml` reads it); release notes in
+  `CHANGELOG.md` (no per-module `Version:` headers, no versions table in the README, since 2026.11.28.1).
 - **Licence:** OrcaSlicer's bundled profiles are AGPL-3.0: never copied into the repo; read from the installed
   app or the source checkout. Test fixtures are small hand-written profile trees.
 - **Scope:** Bambu Lab P2S (the user's printer) and H2S, one nozzle; the H2D was removed on 2026-11-14
@@ -154,6 +156,12 @@ OrcaSlicer versions are in the README; this file keeps decisions, setup, lessons
   (run_20261123_080137_602bb2): prime tower 186.45 / 54.97 mm3, flushes, 82 / 23 changes, grams. New in the
   archive: filament_prime_volume (PLA Basic 30, PLA Matte 45 mm3), prime_volume_mode Default. First-layer
   time comment now the first layer's own (C2: 592 s, was 313 s).
+
+- **2026-11-28 (2026.11.28.1-3, refactoring in another chat; see CHANGELOG.md):** checked on the Mac through
+  MCP: bench 3/3 (bench_20261128_163051_83398a); C2, panda (PETG), CAT identical to 2026.11.23.1 in grams,
+  times, flushes and tool changes, all reliable (run_20261128_163056_6dc0cf). The new `seconds.check_phases`
+  shows the plate pictures take most of the check time on detailed meshes (panda 14.8 s, CAT 17.2 s of
+  17-19 s): `thumbs.render` is the next thing to speed up.
 
 ## Open
 
